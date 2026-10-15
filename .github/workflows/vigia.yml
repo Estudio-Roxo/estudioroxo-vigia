@@ -1,0 +1,51 @@
+# Vigia do site estudioroxo.com.br. A cada 15 minutos abre as paginas principais nos 3 idiomas.
+# Se alguma falhar duas vezes seguidas (com 1 minuto de intervalo), o job falha e o GitHub manda
+# e-mail ao dono do repositorio. Uma vez por mes grava ultimo-ok.txt para o GitHub nao desligar
+# o agendamento por falta de atividade (ele desliga depois de 60 dias sem commit).
+name: vigia
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Paginas no ar
+        run: |
+          set -u
+          urls="https://estudioroxo.com.br/ https://estudioroxo.com.br/en/ https://estudioroxo.com.br/es/ https://estudioroxo.com.br/contato/ https://estudioroxo.com.br/cases/ https://estudioroxo.com.br/blog/"
+          checa() {
+            falhas=""
+            for u in $urls; do
+              corpo=$(curl -sS -L --max-time 30 -A 'estudioroxo-vigia' -w '\n%{http_code}' "$u?nc=vigia" 2>&1) || true
+              cod=$(printf '%s' "$corpo" | tail -n1)
+              if [ "$cod" != "200" ]; then falhas="$falhas $u(HTTP $cod)"; continue; fi
+              printf '%s' "$corpo" | grep -q 'Estúdio Roxo' || falhas="$falhas $u(sem conteudo)"
+              printf '%s' "$corpo" | grep -qE 'Fatal error|Erro crítico|There has been a critical error' && falhas="$falhas $u(erro PHP)"
+            done
+            printf '%s' "$falhas"
+          }
+          f=$(checa)
+          if [ -n "$f" ]; then echo "1a tentativa:$f"; sleep 60; f=$(checa); fi
+          if [ -n "$f" ]; then echo "::error::Site com problema:$f"; exit 1; fi
+          echo "ok"
+      - name: Certificado com mais de 14 dias
+        run: |
+          fim=$(echo | openssl s_client -servername estudioroxo.com.br -connect estudioroxo.com.br:443 2>/dev/null | openssl x509 -noout -enddate | cut -d= -f2)
+          dias=$(( ( $(date -d "$fim" +%s) - $(date +%s) ) / 86400 ))
+          echo "certificado vence em $dias dias ($fim)"
+          if [ "$dias" -lt 14 ]; then echo "::error::Certificado vence em $dias dias"; exit 1; fi
+      - name: Registro mensal (mantem o agendamento ativo)
+        if: github.event_name == 'schedule'
+        run: |
+          mes=$(date -u +%Y-%m)
+          if [ "$(cut -c1-7 ultimo-ok.txt 2>/dev/null)" != "$mes" ]; then
+            date -u +%Y-%m-%dT%H:%MZ > ultimo-ok.txt
+            git config user.name vigia; git config user.email vigia@users.noreply.github.com
+            git add ultimo-ok.txt && git commit -m "vigia: registro de $mes" && git push
+          fi
